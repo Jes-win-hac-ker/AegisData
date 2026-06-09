@@ -1,6 +1,7 @@
-def main():
-    print("Hello from aegisdata!")
+from aegisdata.server import mcp
 
+def main():
+    mcp.run()
 
 if __name__ == "__main__":
     main()
