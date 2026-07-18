@@ -1,0 +1,193 @@
+documentation.txt
+Day 1:
+Setup fast mcp with modular architecture :
+ Implemented a clean, modular structure with src/aegisdata/server.py for the MCP server
+     and src/aegisdata/tools/spark.py for the PySpark execution logic.
+
+Pyspark execution tool: 
+	create a run_pyspark tool that:
+			- Takes PySpark code as input.
+     		- Executes it in a separate process using sys.executable for safety and environment consistency.
+     		- Includes specific JVM flags to ensure compatibility with Java 17+ (e.g., --add-opens for internal Java modules).
+     		- Captures and returns both stdout and stderr (logs and results).
+
+Entry point:
+	main.py acts as the primary entry point for starting the fast mcp server
+
+Verified Implementation:
+     - Unit Tests: Verified that the PySpark tool correctly executes code and handles errors.
+     - Integration Tests: Confirmed that the run_pyspark tool is successfully registered with the FastMCP server.
+
+Tested with the mcp server and it does work 
+steps for reproducing:
+	-start the sever:  '''uv run mcp dev main.py'''
+
+	-connect the server
+	- go to tools and select the tool run_pyspark:
+		in that write the code on the code text field and run the tool
+
+Day2:
+
+ok Day 2 was a nightmare of debugging mostly because i misunderstood the bug that was there. So today mainly included about setting up the lang graph and chaining the execution 
+
+created a folder agent core
+	initialized a graph.py for lang graph this is how the agent remembers the state which it is in hich is usefull for this specific agent 
+
+	graph.py
+		this is the langGraph that remebers the state of the execution 
+		it manages the conversation , the generated code and teh execution logs 
+
+		i have also implemented a self healing loop this is why this agent is built cause it can self correct itself with the loop 
+			it is implemented with a router function. if the session fails the router automatically feeds the eroor logs back to the llm so it can fix its own code 
+
+			it trys for 3 times before giving up for safety purpose or else it will keep on trying 
+
+		i also have implemented a robust parser that acts as a shield between the llm and the execution server
+
+		its hunts for python markdowns and id the kllm responds with english words it splitts the response line by line and discards everything until it finds an import statement 
+
+
+implemented local ai that is this setup uses ollama for the ai brain  this poc test are done using qwen2.5-coder:7b
+
+ok so here comes the bug that i spent time:
+	This was the most complex part of the project. PySpark (4.1.2) fundamentally clashes with the extremely
+	  modern OpenJDK 26 you are running because Java 26 removed internal APIs (like Cleaner and Subject) that
+	  Hadoop/Spark rely on.
+	   * Javassist Patching: We wrote a custom Java script to decompile and rewrite Hadoop's
+	     UserGroupInformation class at the byte-code level to bypass the broken security checks.
+	   * Custom Shims: We built two custom JAR files (java-base-patch.jar and spark-shim.jar) containing dummy
+	     classes to trick Spark into thinking it was running on an older Java version.
+	   * Runtime Injection: We updated the execute_pyspark tool to forcefully inject these shims into the JVM
+	     using deep --add-opens and --patch-module flags every time the LLM runs a script.
+
+This is a output of the current state of the project: 
+
+"""🚀 AegisData PySpark Agent Runner (Local Ollama)
+---------------------------------------------
+Enter your PySpark task: Write a PySpark script that creates a DataFrame with two columns: 'server_node' (strings) and 'uptime_days' (integers). Add 4 rows of mock data. Filter the DataFrame to show only nodes with an uptime greater than 100 days, and display the result.
+
+==================================================
+🧠 [AI NODE: GENERATION & REASONING]
+==================================================
+📥 WHAT THE AI IS RECEIVING (LAST 2 MESSAGES):
+[USER/SYSTEM]:
+Write a PySpark script that creates a DataFrame with two columns: 'server_node' (strings) and 'uptime_days' (integers). Add 4 rows of mock data. Filter the DataFrame to show only nodes with an uptime greater than 100 days, and display the result.
+------------------------------
+
+⏳ WAITING FOR OLLAMA TO THINK...
+
+📤 RAW OUTPUT FROM OLLAMA (HOW IT THINKS):
+```python
+from pyspark.sql import SparkSession
+
+# Initialize SparkSession with Java 17+ flags
+spark = SparkSession.builder \
+    .appName("Server Uptime Filter") \
+    .config("spark.driver.extraJavaOptions", "--add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED") \
+    .getOrCreate()
+
+# Create a DataFrame with server_node and uptime_days columns
+data = [("Node1", 95), ("Node2", 105), ("Node3", 80), ("Node4", 110)]
+columns = ["server_node", "uptime_days"]
+df = spark.createDataFrame(data, columns)
+
+# Filter the DataFrame to show only nodes with an uptime greater than 100 days
+filtered_df = df.filter(df.uptime_days > 100)
+
+# Display the result
+filtered_df.show()
+
+# Stop the SparkSession
+spark.stop()
+```
+
+✂ PARSED CODE (SENT TO EXECUTION):
+from pyspark.sql import SparkSession
+
+# Initialize SparkSession with Java 17+ flags
+spark = SparkSession.builder \
+    .appName("Server Uptime Filter") \
+    .config("spark.driver.extraJavaOptions", "--add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED") \
+    .getOrCreate()
+
+# Create a DataFrame with server_node and uptime_days columns
+data = [("Node1", 95), ("Node2", 105), ("Node3", 80), ("Node4", 110)]
+columns = ["server_node", "uptime_days"]
+df = spark.createDataFrame(data, columns)
+
+# Filter the DataFrame to show only nodes with an uptime greater than 100 days
+filtered_df = df.filter(df.uptime_days > 100)
+
+# Display the result
+filtered_df.show()
+
+# Stop the SparkSession
+spark.stop()
+==================================================
+
+
+==================================================
+⚙ [EXECUTION NODE: FAST MCP]
+==================================================
+🚀 Executing code in isolated PySpark sandbox...
+[06/18/26 20:58:02] INFO     Processing request of type CallToolRequest                         server.py:727
+[06/18/26 20:58:10] INFO     Processing request of type ListToolsRequest                        server.py:727
+
+📥 RAW EXECUTION LOGS FROM MCP:
++-----------+-----------+
+|server_node|uptime_days|
++-----------+-----------+
+|      Node2|        105|
+|      Node4|        110|
++-----------+-----------+
+
+NOTE: Picked up JDK_JAVA_OPTIONS: --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.lang.invoke=ALL-UNNAMED --add-opens=java.base/java.lang.reflect=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED --add-opens=java.base/java.net=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/java.util.concurrent=ALL-UNNAMED --add-opens=java.base/java.util.concurrent.atomic=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/sun.nio.cs=ALL-UNNAMED --add-opens=java.base/sun.security.action=ALL-UNNAMED --add-opens=java.base/sun.util.calendar=ALL-UNNAMED --add-opens=java.security.jgss/sun.security.krb5=ALL-UNNAMED --patch-module java.base=/home/nexwork/Documents/AegisData/src/aegisdata/lib/java-base-patch.jar --add-exports java.base/jdk.internal.ref=ALL-UNNAMED
+WARNING: package sun.security.action not in java.base
+NOTE: Picked up JDK_JAVA_OPTIONS: --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.lang.invoke=ALL-UNNAMED --add-opens=java.base/java.lang.reflect=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED --add-opens=java.base/java.net=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/java.util.concurrent=ALL-UNNAMED --add-opens=java.base/java.util.concurrent.atomic=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/sun.nio.cs=ALL-UNNAMED --add-opens=java.base/sun.security.action=ALL-UNNAMED --add-opens=java.base/sun.util.calendar=ALL-UNNAMED --add-opens=java.security.jgss/sun.security.krb5=ALL-UNNAMED --patch-module java.base=/home/nexwork/Documents/AegisData/src/aegisdata/lib/java-base-patch.jar --add-exports java.base/jdk.internal.ref=ALL-UNNAMED
+WARNING: Using incubator modules: jdk.incubator.vector
+WARNING: package sun.security.action not in java.base
+!!! PATCHED UserGroupInformation LOADED !!!
+26/06/18 20:58:04 WARN NativeCodeLoader: Unable to load native-hadoop library for your platform... using builtin-java classes where applicable
+Using Spark's default log4j profile: org/apache/spark/log4j2-defaults.properties
+Setting default log level to "WARN".
+To adjust logging level use sc.setLogLevel(newLevel). For SparkR, use setLogLevel(newLevel).
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::arrayBaseOffset has been called by org.apache.spark.unsafe.Platform (file:/home/nexwork/Documents/AegisData/.venv/lib/python3.11/site-packages/pyspark/jars/spark-unsafe_2.13-4.1.2.jar)
+WARNING: Please consider reporting this to the maintainers of class org.apache.spark.unsafe.Platform
+WARNING: sun.misc.Unsafe::arrayBaseOffset will be removed in a future release
+
+[Stage 0:>                                                          (0 + 1) / 1]
+WARNING: Final field cleaner in class java.nio.DirectByteBuffer has been mutated reflectively by class org.apache.spark.unsafe.Platform in unnamed module @6b1274d2 (file:/home/nexwork/Documents/AegisData/.venv/lib/python3.11/site-packages/pyspark/jars/spark-unsafe_2.13-4.1.2.jar)
+WARNING: Use --enable-final-field-mutation=ALL-UNNAMED to avoid a warning
+WARNING: Mutating final fields will be blocked in a future release unless final field mutation is enabled
+
+                                                                                
+
+==================================================
+
+
+==================================================
+🚦 [ROUTER NODE]
+✅ Execution successful. Ending flow.
+==================================================
+Day 3:
+Alright, today we took this beast of an agent and wrapped it into a clean, production-ready microservice. 
+
+FastAPI & Strict Contracts:
+    * Created app.py to host a FastAPI microservice.
+    * Wired up two strict schemas using Pydantic:
+        - Inbound contract: Tells the server to only accept POST requests with a JSON body containing a "prompt" string, rejecting all other extra fields.
+        - Outbound contract: Translates the internal LangGraph state into a strict JSON reply showing status (success/error), the final pyspark_code, the execution_output (logs), and the retry_count.
+    * Added a model unload hook: whenever the execution loop finishes, Uvicorn triggers a POST call to Ollama's /api/generate with keep_alive: 0 to force-unload qwen2.5-coder:7b from VRAM/RAM so it doesn't hog the server resources.
+    * Wrote unit tests in tests/test_api.py to mock the agent and validate request validation/response structures. All tests pass!
+
+Streamlit Frontend & Terminal Facelift:
+    * Swapped the terminal runner with a gorgeous, responsive Streamlit dashboard (streamlit_app.py).
+    * Enforced a full-blown Cyberpunk/Hacker Terminal look:
+        - Set Fira Code as the global monospaced font and washed everything in retro green-on-black terminal theme.
+        - Divided the interface into a 3-column layout: Left shows execution logs, Middle shows PySpark compilation preview, and Right houses the NLP chat prompt input and status metrics.
+        - Ran into a weird Streamlit rendering bug where st.code and st.text_area were rendering completely below the empty HTML card borders. Fixed it by removing the empty markdown card wrappers, flat-topping the elements via CSS overrides ([data-testid="stCodeBlock"] / .stTextArea), and docking them directly under custom HTML header tabs with negative margins.
+        - Made the code/log panels scrollable and fixed at 72vh (with custom retro scrollbars) to keep the app fully visible within a single screen view.
+        - Removed the initial boot splash screen to let the user load the workspace directly, and increased the command prompt height to 260px for a more comfortable coding layout.
+
+"""

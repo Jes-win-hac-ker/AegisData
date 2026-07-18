@@ -1,4 +1,4 @@
-from fastmcp import FastMCP
+from mcp.server.fastmcp import FastMCP
 from aegisdata.tools.spark import execute_pyspark
 
 mcp = FastMCP("AegisData")
