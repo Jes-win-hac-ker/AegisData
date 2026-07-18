@@ -8,3 +8,13 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Java-compiled classes & temporary shim directories
+*.class
+shim_classes/
+spark_shim_dir/
+patch_working/
+
+# Testing & caches
+.pytest_cache/
+.ipynb_checkpoints/
